@@ -614,3 +614,159 @@ test('WebStream should warn when headers already sent', async (t) => {
   t.assert.strictEqual(response.status, 200)
   t.assert.strictEqual(warnCalled, true)
 })
+
+test('auto-generated HEAD should expose the Response status and headers without a body', async (t) => {
+  t.plan(6)
+
+  const fastify = Fastify()
+
+  fastify.get('/', function (request, reply) {
+    reply.send(new Response('hello world', {
+      status: 201,
+      headers: {
+        hello: 'world'
+      }
+    }))
+  })
+
+  const getResponse = await fastify.inject({ method: 'GET', path: '/' })
+  const headResponse = await fastify.inject({ method: 'HEAD', path: '/' })
+
+  t.assert.strictEqual(headResponse.statusCode, 201)
+  t.assert.strictEqual(headResponse.statusCode, getResponse.statusCode)
+  t.assert.strictEqual(headResponse.headers.hello, 'world')
+  t.assert.strictEqual(headResponse.headers.hello, getResponse.headers.hello)
+  t.assert.strictEqual(headResponse.headers['content-type'], getResponse.headers['content-type'])
+  t.assert.strictEqual(headResponse.body, '')
+})
+
+test('auto-generated HEAD should cancel the Response stream body without consuming it', async (t) => {
+  t.plan(8)
+
+  let pullCount = 0
+  let cancelReason
+
+  const fastify = Fastify()
+
+  fastify.get('/', function (request, reply) {
+    const stream = new ReadableStream({
+      pull (controller) {
+        pullCount++
+        controller.enqueue(new TextEncoder().encode('hello world'))
+        controller.close()
+      },
+      cancel (reason) {
+        cancelReason = reason
+      }
+    })
+
+    reply.send(new Response(stream, {
+      status: 200,
+      headers: {
+        hello: 'world'
+      }
+    }))
+  })
+
+  const getResponse = await fastify.inject({ method: 'GET', path: '/' })
+  t.assert.strictEqual(getResponse.statusCode, 200)
+  t.assert.strictEqual(getResponse.body, 'hello world')
+  t.assert.strictEqual(pullCount, 1)
+
+  const headResponse = await fastify.inject({ method: 'HEAD', path: '/' })
+
+  t.assert.strictEqual(headResponse.statusCode, 200)
+  t.assert.strictEqual(headResponse.headers.hello, 'world')
+  t.assert.strictEqual(headResponse.body, '')
+  // The producer must not be pulled again for the HEAD response, and the
+  // stream has to be cancelled so its resources are released.
+  t.assert.strictEqual(pullCount, 1)
+  t.assert.strictEqual(cancelReason, 'Stream cancelled by HEAD route')
+})
+
+test('auto-generated HEAD should handle a Response without body', async (t) => {
+  t.plan(4)
+
+  const fastify = Fastify()
+
+  fastify.get('/', function (request, reply) {
+    reply.send(new Response(null, {
+      status: 202,
+      headers: {
+        hello: 'world'
+      }
+    }))
+  })
+
+  const getResponse = await fastify.inject({ method: 'GET', path: '/' })
+  const headResponse = await fastify.inject({ method: 'HEAD', path: '/' })
+
+  t.assert.strictEqual(headResponse.statusCode, 202)
+  t.assert.strictEqual(headResponse.statusCode, getResponse.statusCode)
+  t.assert.strictEqual(headResponse.headers.hello, 'world')
+  t.assert.strictEqual(headResponse.body, '')
+})
+
+test('auto-generated HEAD should keep user onSend hooks working for a Response', async (t) => {
+  t.plan(6)
+
+  const fastify = Fastify()
+
+  fastify.addHook('onSend', (request, reply, payload, done) => {
+    t.assert.strictEqual(Object.prototype.toString.call(payload), '[object Response]')
+    reply.header('x-hook', 'fired')
+    done(null, payload)
+  })
+
+  fastify.get('/', function (request, reply) {
+    reply.send(new Response('hello world', {
+      headers: { hello: 'world' }
+    }))
+  })
+
+  const getResponse = await fastify.inject({ method: 'GET', path: '/' })
+  const headResponse = await fastify.inject({ method: 'HEAD', path: '/' })
+
+  t.assert.strictEqual(headResponse.statusCode, getResponse.statusCode)
+  t.assert.strictEqual(headResponse.headers['x-hook'], 'fired')
+  t.assert.strictEqual(headResponse.headers.hello, 'world')
+  t.assert.strictEqual(headResponse.body, '')
+})
+
+test('auto-generated HEAD should error when Response.body is already consumed', async (t) => {
+  t.plan(3)
+
+  const fastify = Fastify()
+
+  fastify.get('/', async function (request, reply) {
+    const response = new Response('hello world')
+    await response.text()
+    return reply.send(response)
+  })
+
+  const headResponse = await fastify.inject({ method: 'HEAD', path: '/' })
+  const getResponse = await fastify.inject({ method: 'GET', path: '/' })
+
+  t.assert.strictEqual(headResponse.statusCode, 500)
+  t.assert.strictEqual(headResponse.statusCode, getResponse.statusCode)
+  t.assert.strictEqual(getResponse.json().code, 'FST_ERR_REP_RESPONSE_BODY_CONSUMED')
+})
+
+test('auto-generated HEAD should preserve the Response content-length header', async (t) => {
+  t.plan(3)
+
+  const fastify = Fastify()
+
+  fastify.get('/', function (request, reply) {
+    reply.send(new Response('abc', {
+      headers: { 'content-length': '3' }
+    }))
+  })
+
+  const getResponse = await fastify.inject({ method: 'GET', path: '/' })
+  const headResponse = await fastify.inject({ method: 'HEAD', path: '/' })
+
+  t.assert.strictEqual(getResponse.headers['content-length'], '3')
+  t.assert.strictEqual(headResponse.headers['content-length'], '3')
+  t.assert.strictEqual(headResponse.body, '')
+})
