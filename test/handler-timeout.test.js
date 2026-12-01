@@ -2,6 +2,7 @@
 
 const { test } = require('node:test')
 const net = require('node:net')
+const http = require('node:http')
 const http2 = require('node:http2')
 const Fastify = require('..')
 const { Readable } = require('node:stream')
@@ -606,4 +607,245 @@ test('routes inherit server-level handlerTimeout', async t => {
   const res = await fastify.inject({ method: 'GET', url: '/' })
   t.assert.strictEqual(res.statusCode, 503)
   t.assert.strictEqual(JSON.parse(res.payload).code, 'FST_ERR_HANDLER_TIMEOUT')
+})
+
+// --- Regression: the timeout measures handler work, not body upload time ---
+
+test('slow request body upload does not consume the handlerTimeout budget', async t => {
+  t.plan(2)
+
+  const fastify = Fastify()
+  fastify.post('/', { handlerTimeout: 100 }, async (request) => {
+    return { got: request.body }
+  })
+
+  await fastify.listen({ port: 0 })
+  t.after(() => fastify.close())
+
+  const port = fastify.server.address().port
+  const body = JSON.stringify({ hello: 'world' })
+
+  const statusAndPayload = await new Promise((resolve, reject) => {
+    const socket = net.connect(port, '127.0.0.1', () => {
+      socket.write(
+        `POST / HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n`
+      )
+      // Drip the body over ~500ms, well beyond the 100ms handlerTimeout
+      let i = 0
+      const interval = setInterval(() => {
+        socket.write(body.slice(i, i + 1))
+        i++
+        if (i >= body.length) clearInterval(interval)
+      }, 30)
+    })
+    let buffer = ''
+    socket.setEncoding('utf8')
+    socket.on('data', chunk => { buffer += chunk })
+    socket.on('end', () => resolve(buffer))
+    socket.on('error', reject)
+  })
+
+  t.assert.strictEqual(statusAndPayload.startsWith('HTTP/1.1 200'), true)
+  t.assert.strictEqual(statusAndPayload.includes('"hello":"world"'), true)
+})
+
+test('handlerTimeout still fires when the handler itself is slow after the body arrived', async t => {
+  t.plan(1)
+
+  const fastify = Fastify()
+  fastify.post('/', { handlerTimeout: 50 }, async () => {
+    await new Promise(resolve => setTimeout(resolve, 300))
+    return 'too late'
+  })
+
+  const res = await fastify.inject({ method: 'POST', url: '/', payload: { a: 1 } })
+  t.assert.strictEqual(res.statusCode, 503)
+})
+
+// --- Regression: request.signal reflects the real connection state ---
+
+test('request.signal is not aborted when a completed request is recycled on a keep-alive connection', async t => {
+  t.plan(3)
+
+  const fastify = Fastify({ handlerTimeout: 50000 })
+  const abortReasons = []
+
+  fastify.post('/', async (request) => {
+    request.signal.addEventListener('abort', () => {
+      abortReasons.push(request.signal.reason)
+    })
+    return { ok: true }
+  })
+
+  await fastify.listen({ port: 0 })
+  t.after(() => fastify.close())
+
+  const port = fastify.server.address().port
+
+  const responses = await new Promise((resolve, reject) => {
+    const socket = net.connect(port, '127.0.0.1')
+    let buffer = ''
+    const received = []
+    socket.setEncoding('utf8')
+    socket.on('connect', () => {
+      for (const n of [1, 2]) {
+        const payload = JSON.stringify({ n })
+        socket.write(
+          `POST / HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: ${payload.length}\r\nConnection: ${n === 2 ? 'close' : 'keep-alive'}\r\n\r\n${payload}`
+        )
+      }
+    })
+    socket.on('data', chunk => {
+      buffer += chunk
+      let index
+      while ((index = buffer.indexOf('\r\n\r\n')) !== -1) {
+        const head = buffer.slice(0, index)
+        const match = head.match(/content-length: (\d+)/i)
+        const length = match ? Number(match[1]) : 0
+        if (buffer.length >= index + 4 + length) {
+          received.push(head.split('\r\n')[0])
+          buffer = buffer.slice(index + 4 + length)
+        } else {
+          break
+        }
+      }
+      if (received.length === 2) resolve(received)
+    })
+    socket.on('error', reject)
+  })
+
+  t.assert.strictEqual(responses.every(line => line.startsWith('HTTP/1.1 200')), true)
+  t.assert.strictEqual(abortReasons.length, 0)
+  // The keep-alive socket must stay able to serve both requests.
+  t.assert.strictEqual(responses.length, 2)
+})
+
+test('lazy request.signal (no handlerTimeout) is not aborted on normal completion', async t => {
+  t.plan(1)
+
+  const fastify = Fastify()
+  let aborted = false
+
+  fastify.post('/', async (request) => {
+    request.signal.addEventListener('abort', () => { aborted = true })
+    return { ok: true }
+  })
+
+  const res = await fastify.inject({ method: 'POST', url: '/', payload: { a: 1 } })
+  t.assert.strictEqual(res.statusCode === 200 && aborted === false, true)
+})
+
+test('request.signal aborts when the client disconnects while the response is streaming', async t => {
+  t.plan(1)
+
+  const fastify = Fastify({ handlerTimeout: 50000 })
+  let signalAborted = false
+
+  fastify.get('/', async (request, reply) => {
+    request.signal.addEventListener('abort', () => { signalAborted = true })
+    let started = false
+    const stream = new Readable({
+      read () {
+        if (started) return
+        started = true
+        this.push('first')
+      }
+    })
+    reply.type('text/plain').send(stream)
+  })
+
+  await fastify.listen({ port: 0 })
+  t.after(() => fastify.close())
+
+  const port = fastify.server.address().port
+  await new Promise((resolve) => {
+    const req = http.request({ port }, (res) => {
+      res.on('data', () => {
+        req.destroy()
+        resolve()
+      })
+      res.on('error', () => {})
+    })
+    req.on('error', () => {})
+    req.end()
+  })
+  await new Promise(resolve => setTimeout(resolve, 100))
+
+  t.assert.strictEqual(signalAborted, true)
+})
+
+test('HTTP/2 request.signal aborts when the client resets the stream', async t => {
+  t.plan(2)
+
+  const fastify = Fastify({ http2: true, handlerTimeout: 50000 })
+  let signalAborted = false
+
+  fastify.get('/stream', async (request) => {
+    request.signal.addEventListener('abort', () => { signalAborted = true })
+    await new Promise(resolve => setTimeout(resolve, 1000))
+    return 'late'
+  })
+  fastify.get('/after', async () => 'ok')
+
+  await fastify.listen({ port: 0 })
+
+  const client = http2.connect(`http://127.0.0.1:${fastify.server.address().port}`)
+  t.after(async () => {
+    client.destroy()
+    await fastify.close()
+  })
+
+  await new Promise((resolve) => {
+    const req = client.request({ ':path': '/stream' })
+    req.on('error', () => {})
+    req.on('close', resolve)
+    req.end()
+    setTimeout(() => req.destroy(), 50)
+  })
+  await new Promise(resolve => setTimeout(resolve, 100))
+  t.assert.strictEqual(signalAborted, true)
+
+  // The session stays usable for subsequent requests.
+  const body = await new Promise((resolve, reject) => {
+    const req = client.request({ ':path': '/after' })
+    let data = ''
+    req.setEncoding('utf8')
+    req.on('data', chunk => { data += chunk })
+    req.on('end', () => resolve(data))
+    req.on('error', reject)
+    req.end()
+  })
+  t.assert.strictEqual(body, 'ok')
+})
+
+test('timeout and abort listeners are fully removed after a normal keep-alive response', async t => {
+  t.plan(2)
+
+  const fastify = Fastify({ handlerTimeout: 50000 })
+  let capturedRequest
+
+  fastify.post('/', async (request) => {
+    capturedRequest = request
+    return { ok: true }
+  })
+
+  await fastify.listen({ port: 0 })
+  t.after(() => fastify.close())
+
+  const port = fastify.server.address().port
+  await new Promise((resolve, reject) => {
+    const socket = net.connect(port, '127.0.0.1', () => {
+      const payload = JSON.stringify({ a: 1 })
+      socket.end(
+        `POST / HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: ${payload.length}\r\nConnection: close\r\n\r\n${payload}`
+      )
+    })
+    socket.resume()
+    socket.on('end', resolve)
+    socket.on('error', reject)
+  })
+  await new Promise(resolve => setTimeout(resolve, 50))
+
+  t.assert.strictEqual(capturedRequest[kOnAbort], null)
+  t.assert.strictEqual(capturedRequest[kTimeoutTimer], null)
 })

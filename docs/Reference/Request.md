@@ -288,6 +288,11 @@ cooperative cancellation. On timeout, `signal.reason` is the
 `FST_ERR_HANDLER_TIMEOUT` error; on client disconnect it is a generic
 `AbortError`. Check `signal.reason.code` to distinguish the two cases.
 
+The signal tracks the actual connection state: it is not aborted when a request
+completes normally and its keep-alive connection is reused for the next
+request. A request whose body was uploaded slowly likewise keeps an
+un-aborted signal until the client genuinely disconnects.
+
 ##### .socket
 
 The underlying connection of the incoming request.

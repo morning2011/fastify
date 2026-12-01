@@ -232,10 +232,13 @@ in front.
 
 Defines the maximum number of milliseconds allowed for processing a request
 through the entire route lifecycle (from routing through onRequest, parsing,
-validation, handler execution, and serialization). If the response is not sent
-within this time, a `503 Service Unavailable` error is returned and
-`request.signal` is aborted. The value must be at most `2147483647`, the longest
-delay a Node.js timer supports.
+validation, handler execution, and serialization). The timer starts once the
+request body has been fully received, immediately before the route handler
+runs, so time the client spends uploading the body does not count against the
+budget. If the response is not sent within this time, a
+`503 Service Unavailable` error is returned and `request.signal` is aborted.
+The value must be at most `2147483647`, the longest delay a Node.js timer
+supports.
 
 Unlike `connectionTimeout` and `requestTimeout` (which operate at the socket
 level), `handlerTimeout` is an application-level timeout that works correctly
