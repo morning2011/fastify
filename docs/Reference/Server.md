@@ -697,6 +697,46 @@ When `false`, requests arriving during the closing phase are routed and
 processed normally. They will still receive a `Connection: close` header so that
 clients do not attempt to reuse the connection.
 
+This is the **instance-level default**. It can be overridden per route with the
+route option of the same name, which is useful when the whole instance is
+load-shedding during drain but a few endpoints — health and readiness probes or
+mandatory business callbacks — must keep answering:
+
+```js
+// The instance default (true) sheds every route with a 503 while closing.
+const fastify = require('fastify')()
+
+// This probe keeps being handled during the shutdown drain.
+fastify.get('/health', { return503OnClosing: false }, async () => {
+  return { status: 'ok' }
+})
+
+// This callback is also exempt; every other route keeps returning 503.
+fastify.post('/callbacks/payment', { return503OnClosing: false }, async (req) => {
+  return { received: true }
+})
+```
+
+The route-level value takes precedence over the instance option: a route
+declared with `return503OnClosing: true` is shed with `503` even when the
+instance was created with `return503OnClosing: false`. Routes that omit the
+option inherit the instance switch. The value is carried through plugin
+encapsulation (including routes registered with a `prefix`) and is inherited by
+the sibling `HEAD` route automatically generated for a `GET` route.
+
+Unmatched requests do not have a route declaration, so they always follow the
+instance-level switch: with the default `true` they receive the same `503`
+fast path during closing; with `return503OnClosing: false` they go through the
+configured [`setNotFoundHandler`](#setnotfoundhandler) as usual.
+
+Exempt routes are processed through the normal request lifecycle and are bound
+by the same shutdown timing as every other request: [`preClose`](#pre-close)
+hooks, in-flight responses, [`forceCloseConnections`](#forcecloseconnections)
+connection reaping and `server.close()` are unchanged. The exemption only
+skips the `503` short-circuit; it does not register extra waiting or tracking,
+so an exempt route cannot by itself keep `fastify.close()` pending beyond the
+usual in-flight and connection-drain semantics.
+
 ### `ajv`
 <a id="factory-ajv"></a>
 
@@ -1530,7 +1570,11 @@ When `fastify.close()` is called, the following steps happen in order:
 
 1. The server is flagged as **closing**. New incoming requests receive a
    `Connection: close` header (HTTP/1.1) and are handled according to
-   [`return503OnClosing`](#factory-return-503-on-closing).
+   [`return503OnClosing`](#factory-return-503-on-closing): the instance switch
+   applies by default, and a route declaring its own `return503OnClosing`
+   option overrides it (for example, health probes keep being served when the
+   instance-level switch is `true`). Unmatched requests follow the instance
+   switch.
 2. [`preClose`](./Hooks.md#pre-close) hooks execute. The server is still
    processing in-flight requests at this point.
 3. **Connection draining** based on the

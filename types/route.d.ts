@@ -63,6 +63,24 @@ export interface RouteShorthandOptions<
   attachValidation?: boolean;
   exposeHeadRoute?: boolean;
 
+  /**
+   * Controls whether requests to this route receive a `503 Service
+   * Unavailable` response while the Fastify instance is closing (the drain
+   * phase started by `fastify.close()`).
+   *
+   * This route-level declaration takes precedence over the instance-level
+   * `return503OnClosing` factory option of the same name. When omitted, the
+   * route inherits the instance default (`true` unless the factory option is
+   * set to `false`).
+   *
+   * Set it to `false` on routes that must keep being served during shutdown,
+   * such as health/readiness probes or mandatory business callbacks. The
+   * auto-generated sibling `HEAD` route of a `GET` route inherits this value.
+   * Unmatched requests are handled by the not-found router and always follow
+   * the instance-level switch.
+   */
+  return503OnClosing?: boolean;
+
   validatorCompiler?: FastifySchemaCompiler<NoInfer<SchemaCompiler>>;
   serializerCompiler?: FastifySerializerCompiler<NoInfer<SchemaCompiler>>;
   bodyLimit?: number;

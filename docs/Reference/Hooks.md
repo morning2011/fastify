@@ -529,10 +529,11 @@ See [`close`](./Server.md#close) for the full shutdown lifecycle.
 <a id="pre-close"></a>
 
 Triggered when `fastify.close()` is invoked to stop the server. At this
-point the server is already rejecting new requests with `503` (when
-[`return503OnClosing`](./Server.md#factory-return-503-on-closing) is `true`),
-but the HTTP server has not yet stopped listening and in-flight requests are
-still being processed.
+point new requests are shed with `503` according to
+[`return503OnClosing`](./Server.md#factory-return-503-on-closing) (the
+instance switch, unless a route declares its own `return503OnClosing` override
+to keep serving, e.g. health probes), but the HTTP server has not yet stopped
+listening and in-flight requests are still being processed.
 
 It is useful when [plugins](./Plugins.md) have set up state attached to the HTTP
 server that would prevent the server from closing, such as open WebSocket

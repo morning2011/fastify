@@ -121,6 +121,18 @@ fastify.route(options)
   between `1` and `2147483647`, the longest delay a Node.js timer supports.
   When the timeout fires, `request.signal` is aborted and a 503 error is sent
   through the error handler (which can be customized per-route).
+* `return503OnClosing`: boolean controlling whether this route is short-circuited
+  with a `503 Service Unavailable` response while the instance is closing (the
+  drain phase started by [`fastify.close()`](./Server.md#close)). It overrides
+  the instance option of the same name
+  ([`return503OnClosing`](./Server.md#factory-return-503-on-closing)); when
+  omitted, the route inherits the instance default (`true`). Set it to `false`
+  on health/readiness probes or mandatory business callbacks that must keep
+  responding during shutdown while other routes are shed. The option applies
+  inside encapsulated plugins and to the auto-generated sibling `HEAD` route of
+  a `GET` route. Unmatched requests always follow the instance-level switch.
+  See the [server option documentation](./Server.md#factory-return-503-on-closing)
+  for the full shutdown semantics.
 * `logLevel`: set log level for this route. See below.
 * `logSerializers`: set serializers to log for this route.
 * `config`: object used to store custom configuration.

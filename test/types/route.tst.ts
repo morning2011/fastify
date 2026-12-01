@@ -611,3 +611,15 @@ expect(fastify().route({
     expect(req.routeOptions.method).type.toBeAssignableTo<string | Array<string>>()
   }
 })).type.toBe<FastifyInstance>()
+
+// The per-route return503OnClosing override accepts a boolean on both
+// shorthand declarations and the extended route options.
+fastify().get('/health', { return503OnClosing: false }, async () => ({ status: 'ok' }))
+fastify().post('/callbacks', { return503OnClosing: true }, async () => ({ received: true }))
+
+expect(fastify().route({
+  method: 'GET',
+  url: '/ready',
+  return503OnClosing: false,
+  handler: async () => ({ ready: true })
+})).type.toBe<FastifyInstance>()
