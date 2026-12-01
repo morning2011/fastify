@@ -318,3 +318,106 @@ test('trust proxy does not trust x-forwarded-host/proto when socket is null', t 
   t.assert.strictEqual(request.host, 'real.test', 'falls back to host header')
   t.assert.strictEqual(request.protocol, undefined, 'does not trust x-forwarded-proto')
 })
+
+test('trust proxy derives host and protocol from the same trusted source as ip', async t => {
+  t.plan(5)
+  const app = fastify({
+    trustProxy: true
+  })
+  t.after(() => app.close())
+
+  app.get('/unified', function (req, reply) {
+    t.assert.strictEqual(req.ip, '1.1.1.1', 'ip is the furthest trusted address')
+    t.assert.strictEqual(req.host, 'client.example:8443', 'host comes from the same trusted hop')
+    t.assert.strictEqual(req.hostname, 'client.example', 'hostname is parsed from the trusted host')
+    t.assert.strictEqual(req.port, 8443, 'port is parsed from the trusted host')
+    t.assert.strictEqual(req.protocol, 'https', 'protocol comes from the same trusted hop')
+    reply.code(200).send({ ip: req.ip, host: req.host })
+  })
+
+  await app.inject({
+    method: 'GET',
+    url: '/unified',
+    remoteAddress: '10.0.0.2',
+    headers: {
+      host: 'internal.test',
+      'x-forwarded-for': '1.1.1.1, 2.2.2.2',
+      'x-forwarded-host': 'client.example:8443, proxy1.example',
+      'x-forwarded-proto': 'https, http'
+    }
+  })
+})
+
+test('trust proxy ignores forwarded claims from beyond the trust chain', async t => {
+  t.plan(6)
+  // Only the direct peer is trusted; everything it claims about earlier
+  // hops is outside the trust chain.
+  const app = fastify({
+    trustProxy: '10.0.0.2'
+  })
+  t.after(() => app.close())
+
+  app.get('/partial', function (req, reply) {
+    t.assert.strictEqual(req.ip, '8.8.8.8', 'ip stops at the first untrusted address')
+    t.assert.strictEqual(req.host, 'app.example', 'host uses the entry asserted at the trusted hop')
+    t.assert.strictEqual(req.hostname, 'app.example', 'hostname ignores claims beyond the trust chain')
+    t.assert.strictEqual(req.port, null, 'port is null when the trusted host has no port')
+    t.assert.strictEqual(req.protocol, 'http', 'protocol uses the entry asserted at the trusted hop')
+    t.assert.deepStrictEqual(req.ips, ['10.0.0.2', '8.8.8.8'], 'ips stops at the first untrusted address')
+    reply.code(200).send({ ip: req.ip, host: req.host })
+  })
+
+  await app.inject({
+    method: 'GET',
+    url: '/partial',
+    remoteAddress: '10.0.0.2',
+    headers: {
+      host: 'internal.test',
+      'x-forwarded-for': '9.9.9.9, 8.8.8.8',
+      'x-forwarded-host': 'spoofed.example, app.example',
+      'x-forwarded-proto': 'https, http'
+    }
+  })
+})
+
+test('trust proxy trusts x-forwarded-host without x-forwarded-for when peer is trusted', async t => {
+  t.plan(4)
+  const app = fastify({
+    trustProxy: '10.0.0.2'
+  })
+  t.after(() => app.close())
+
+  app.get('/noff', function (req, reply) {
+    t.assert.strictEqual(req.host, 'app.example', 'host reads x-forwarded-host from trusted peer')
+    t.assert.strictEqual(req.protocol, 'https', 'protocol reads x-forwarded-proto from trusted peer')
+    reply.code(200).send({ host: req.host })
+  })
+
+  app.get('/noffuntrusted', function (req, reply) {
+    t.assert.strictEqual(req.host, 'real.test', 'host falls back to host header from untrusted peer')
+    t.assert.strictEqual(req.protocol, 'http', 'protocol falls back to socket state from untrusted peer')
+    reply.code(200).send({ host: req.host })
+  })
+
+  await app.inject({
+    method: 'GET',
+    url: '/noff',
+    remoteAddress: '10.0.0.2',
+    headers: {
+      host: 'real.test',
+      'x-forwarded-host': 'app.example',
+      'x-forwarded-proto': 'https'
+    }
+  })
+
+  await app.inject({
+    method: 'GET',
+    url: '/noffuntrusted',
+    remoteAddress: '192.0.2.1',
+    headers: {
+      host: 'real.test',
+      'x-forwarded-host': 'spoofed.example',
+      'x-forwarded-proto': 'https'
+    }
+  })
+})

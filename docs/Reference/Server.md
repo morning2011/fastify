@@ -627,8 +627,11 @@ fastify.get('/', (request, reply) => {
 
 > ℹ️ Note:
 > If a request contains multiple `x-forwarded-host` or `x-forwarded-proto`
-> headers, it is only the last one that is used to derive `request.hostname`
-> and `request.protocol`.
+> values, the entry asserted at the furthest trusted hop of the proxy chain
+> is used to derive `request.host` and `request.protocol`, so they share the
+> same trusted source as `request.ip`. Values arriving from beyond the trust
+> chain are ignored, and when no hop is trusted the direct connection data
+> (`Host` header, `:authority`, and socket state) is used instead.
 
 ### `pluginTimeout`
 <a id="plugin-timeout"></a>
